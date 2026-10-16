@@ -151,6 +151,7 @@ trait Ctrl
     protected function jump($url, $msg=null, $timeout=0, $binddata=[])
     {
         $binddata['url'] = $url;
+        $binddata['code'] = 2;
         $binddata['msg'] = $msg;
         $binddata['timeout'] = $timeout;
 
