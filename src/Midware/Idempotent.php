@@ -13,6 +13,7 @@ namespace Woocan\Midware;
  * @package \Woocan\Lib
  * 幂等性控制
  */
+use \Woocan\Core\Context;
 use \Woocan\Core\Interfaces\Midware as IMidware;
 
 class Idempotent implements IMidware
@@ -30,7 +31,7 @@ class Idempotent implements IMidware
             ['data', \Swoole\Table::TYPE_STRING, self::Data_Field_Length],
             ['create_time', \Swoole\Table::TYPE_INT, 4]
         ]);
-        $this->lastCheckTime = time();
+        $this->lastCheckTime = new \Swoole\Atomic(time());
     }
 
     /* 清理过期数据 */
@@ -38,24 +39,32 @@ class Idempotent implements IMidware
     {
         $time = time();
 
-        if ($this->lastCheckTime + self::Expire_Check_Time < $time) {
+        $last = $this->lastCheckTime->get();
+        if ($last + self::Expire_Check_Time <= $time && $this->lastCheckTime->cmpset($last, $time)) {
             $keys = [];
             foreach ($this->table as $k => $row) {
-                if ($row['create_time'] + self::Expire_Check_Time < $time) {
-                    $keys[] = $k;
+                if ($row['create_time'] + self::Expire_Check_Time <= $time) {
+                    $keys[$k] = $row['create_time'];
                 }
             }
-            foreach ($keys as $k) {
-                $this->table->del($k);
+            foreach ($keys as $k => $createdAt) {
+                if ($this->table->get($k, 'create_time') === $createdAt) {
+                    $this->table->del($k);
+                }
             }
         }
     }
 
     function start($params)
     {
-        if (isset($params['_id']) && $this->table->exist($params['_id'])) {
-            $result = $this->table->get($params['_id'], 'data');
-            return json_decode($result, true);
+        $this->_clear();
+        if (isset($params['_id'])) {
+            $row = $this->table->get($params['_id']);
+            $result = $row && $row['create_time'] + self::Expire_Check_Time > time()
+                ? json_decode($row['data'], true) : null;
+            // 命中后路由仍会调用 end()，避免重复请求延长有效期。
+            Context::baseCoSet('_idempotent_hit', (bool)$result);
+            return $result;
         }
         return null;
     }
@@ -65,7 +74,7 @@ class Idempotent implements IMidware
         if (strlen($response) < self::Data_Field_Length) {
             $params = \Woocan\Core\Request::getParams();
 
-            if (isset($params['_id']) && is_string($response)) {
+            if (isset($params['_id']) && is_string($response) && !Context::baseCoGet('_idempotent_hit')) {
                 $this->table->set($params['_id'], [
                     'data' => $response,
                     'create_time' => time(),

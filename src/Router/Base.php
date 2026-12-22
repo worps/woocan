@@ -27,6 +27,7 @@ abstract class Base
                     $this->apiParamBindSet[$reflectKey][$par->getName()] = [
                         'type' => $par->hasType() ? $par->getType() : null, //参数类型
                         'necessary' => !$par->isDefaultValueAvailable(),     //是否必须
+                        'parameter' => $par,
                     ];
                 }
             }
@@ -38,6 +39,7 @@ abstract class Base
     protected function _bindParam($className, $methodName, $params)
     {
         $bindParams = [];
+        $skipped = [];
         $needParams = $this->_getReflectParamsType($className, $methodName);
         
         if (!empty($needParams)) {
@@ -49,12 +51,18 @@ abstract class Base
                         throw new MyException('FRAME_PARAM_TYPE', $parName);
                     }
 
+                    // 仅补齐中间跳过的参数，尾部默认值仍由 PHP 处理。
+                    foreach ($skipped as $par) {
+                        $bindParams[] = $par->getDefaultValue();
+                    }
+                    $skipped = [];
                     $bindParams[] = $params[$parName];
                 } else {
                     //缺少参数
                     if ($parInfo['necessary']) {
                         throw new MyException('FRAME_PARAM_LESS', $parName);
                     }
+                    $skipped[] = $parInfo['parameter'];
                 }
             }
         }

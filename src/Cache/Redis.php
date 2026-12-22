@@ -63,7 +63,7 @@ class Redis implements ICache
 
     public function decrement($key, $offset = 1)
     {
-        return $this->_redis()->decBy($key, $offset);
+        return $this->_redis()->decrBy($key, $offset);
     }
 
     public function clear()

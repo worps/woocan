@@ -38,6 +38,7 @@ class RequestLimit implements IMidware
     private $rawkeyMethods = [];
     private $keyResult = [];
     private $gcTimer = null;
+    private $lastGcTime;
 
     //限制请求间隔ms
     private $limitGap = 200;
@@ -52,6 +53,7 @@ class RequestLimit implements IMidware
             ['limit_count', \Swoole\Table::TYPE_INT, 2],
             ['time', \Swoole\Table::TYPE_INT, 8],
         ]);
+        $this->lastGcTime = new \Swoole\Atomic();
 
         if (is_array($config['key'])){
             foreach ($config['key'] as $rawKey){
@@ -85,11 +87,23 @@ class RequestLimit implements IMidware
     {
         $this->gcTimer = \Swoole\Timer::tick(self::Gc_Time * 1000, function ()
         {
-            $expireTime = (int)(microtime(true) * 1000) - $this->limitGap - Gc_Expire* 1000;
+            // 每个周期只让一个 worker 扫描共享表。
+            $now = time();
+            $last = $this->lastGcTime->get();
+            if ($last + self::Gc_Time > $now || !$this->lastGcTime->cmpset($last, $now)) {
+                return;
+            }
+            $expireTime = (int)(microtime(true) * 1000) - $this->limitGap - self::Gc_Expire * 1000;
 
+            $keys = [];
             foreach ($this->table as $key => $row)
             {
                 if ($row['time'] < $expireTime) {
+                    $keys[$key] = $row['time'];
+                }
+            }
+            foreach ($keys as $key => $lastTime) {
+                if ($this->table->get($key, 'time') === $lastTime) {
                     $this->table->del($key);
                 }
             }
@@ -98,6 +112,9 @@ class RequestLimit implements IMidware
 
     function start($params)
     {
+        if (IS_SWOOLE && !$this->gcTimer) {
+            $this->_gc();
+        }
         $this->_setRawkeyVal();
 
         if ($this->_isWhite()){

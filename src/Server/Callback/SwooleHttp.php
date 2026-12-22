@@ -14,25 +14,10 @@ class SwooleHttp extends Base
     {
         Context::baseCoInit($request, $response, null, Request::REQUEST_SW_HTTP);
 
-        $data = $request->server['request_uri'] . '?' . $this->_convertQueryUrl($request->get);
+        $query = $request->server['query_string'] ?? http_build_query($request->get ?? [], '', '&');
+        $data = $request->server['request_uri'] . '?' . $query;
         $this->_handleReq($data, null);
 
         $response->end();
     }
-
-    private function _convertQueryUrl($inputObj)
-	{
-	    $buff = "";
-        if (is_array($inputObj)) {
-            foreach ($inputObj as $k => $v)
-            {
-                if (!is_array($v)) {
-                    $buff .= $k . "=" . $v . "&";
-                }
-            }
-            $buff = trim($buff, "&");
-        }
-	    
-	    return $buff;
-	}
 }

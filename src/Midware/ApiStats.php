@@ -23,6 +23,9 @@ class ApiStats implements IMidware
 
     public function initial($config)
     {
+        if (!IS_SWOOLE) {
+            return;
+        }
         $this->table = \Woocan\Core\Table::create('ApiStatsTable', self::Table_Length, [
             ['count', \Swoole\Table::TYPE_INT, 8],
             ['cost_time', \Swoole\Table::TYPE_INT, 8],
@@ -38,10 +41,13 @@ class ApiStats implements IMidware
 
     function start($params)
     {
+        if (!$this->table) {
+            return;
+        }
         Context::set('api_stats_start', microtime(true)*1000);
         Context::set('api_stats_mongo_count', 0);
         Context::set('api_stats_mongo_cost', 0);
-        Context::set('api_stats_redis_cost', 0);
+        Context::set('api_stats_redis_count', 0);
     }
 
     function end($response)
@@ -50,7 +56,7 @@ class ApiStats implements IMidware
         $method = Request::getMethod();
         $startTime = Context::get('api_stats_start');
 
-        if ($startTime && $class && $method){
+        if ($this->table && $startTime && $class && $method){
             $apiName = $class. '::'. $method;
             $costTime = intval(microtime(true)*1000 - $startTime);
             $mongoCount = Context::get('api_stats_mongo_count');
@@ -106,7 +112,7 @@ class ApiStats implements IMidware
     function showAll()
     {
         $ret = [];
-        foreach ($this->table as $k => $item){
+        foreach ($this->table ?? [] as $k => $item){
             $item['_id'] = $k;
             $item['avg_time'] = floor($item['cost_time'] / $item['count']);
             $item['per_pdo_count'] = round($item['pdo_count'] / $item['count'], 1);

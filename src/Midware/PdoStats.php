@@ -19,8 +19,8 @@ class PdoStats implements IMidware
         $this->table = \Woocan\Core\Table::create('PdoStatsTable', self::Table_Length, [
             ['count', \Swoole\Table::TYPE_INT, 4],
             ['cost_time', \Swoole\Table::TYPE_INT, 4],
-            ['max_time', \Swoole\Table::TYPE_INT, 1],
-            ['min_time', \Swoole\Table::TYPE_INT, 1],
+            ['max_time', \Swoole\Table::TYPE_INT, 8],
+            ['min_time', \Swoole\Table::TYPE_INT, 8],
         ]);
     }
 
