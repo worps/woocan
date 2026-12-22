@@ -24,15 +24,15 @@ class ApiStats implements IMidware
     public function initial($config)
     {
         $this->table = \Woocan\Core\Table::create('ApiStatsTable', self::Table_Length, [
-            ['count', \Swoole\Table::TYPE_INT, 4],
-            ['cost_time', \Swoole\Table::TYPE_INT, 4],
-            ['max_time', \Swoole\Table::TYPE_INT, 1],
-            ['min_time', \Swoole\Table::TYPE_INT, 1],
-            ['pdo_count', \Swoole\Table::TYPE_INT, 4],
-            ['pdo_cost_time', \Swoole\Table::TYPE_INT, 4],
-            ['mongo_count', \Swoole\Table::TYPE_INT, 4],
-            ['mongo_cost_time', \Swoole\Table::TYPE_INT, 4],
-            ['redis_count', \Swoole\Table::TYPE_INT, 4],
+            ['count', \Swoole\Table::TYPE_INT, 8],
+            ['cost_time', \Swoole\Table::TYPE_INT, 8],
+            ['max_time', \Swoole\Table::TYPE_INT, 8],
+            ['min_time', \Swoole\Table::TYPE_INT, 8],
+            ['pdo_count', \Swoole\Table::TYPE_INT, 8],
+            ['pdo_cost_time', \Swoole\Table::TYPE_INT, 8],
+            ['mongo_count', \Swoole\Table::TYPE_INT, 8],
+            ['mongo_cost_time', \Swoole\Table::TYPE_INT, 8],
+            ['redis_count', \Swoole\Table::TYPE_INT, 8],
         ]);
     }
 
@@ -123,5 +123,21 @@ class ApiStats implements IMidware
     function tableStats()
     {
         return $this->table ? $this->table->stats() : null;
+    }
+
+    public function flush()
+    {
+        if ($this->table === null) {
+            return;
+        }
+
+        // 先收集键，避免删除时改变 Swoole\Table 的遍历位置。
+        $keys = [];
+        foreach ($this->table as $key => $row) {
+            $keys[] = $key;
+        }
+        foreach ($keys as $key) {
+            $this->table->del($key);
+        }
     }
 }

@@ -1,11 +1,8 @@
 <?php
 namespace Woocan\Lock;
-/**
- * @author lht
- * Redis内存锁
- */
-use Woocan\Core\Pool;
+
 use Woocan\Core\Context;
+use Woocan\Core\Pool;
 use Woocan\Core\Interfaces\Lock as ILock;
 
 class Redis implements ILock
@@ -17,7 +14,7 @@ class Redis implements ILock
 
     public function __construct($config)
     {
-        if (!isset($config['pool_key']) ){
+        if (!isset($config['pool_key'])) {
             throw new \Woocan\Core\MyException('FRAME_CONFIG_LESS', 'pool_key');
         }
         $this->config = $config;
@@ -26,87 +23,81 @@ class Redis implements ILock
 
     private function _redis()
     {
-        $connectionPool = Pool::factory( $this->config['pool_key'] );
-        return $connectionPool->pop();
+        return Pool::factory($this->config['pool_key'])->pop();
     }
 
-	/*
-	 * 增加一个事务锁
-	 */
-    public function Lock($uid, $key, $expire=0)
-	{
-	    if ($expire <= 0){
-	        $expire = $this->expire;
-	    }
-		$retry = 2;
-		$mkey = $this->_getKey($uid,$key);
-		for ($i = 1; $i <= $retry; $i++) {
-			$time = time();
-			$ret = $this->_redis()->setnx($mkey, $time+$expire);
-			if ($ret){
-                $this->_rememberLock($mkey, $uid, $key);
-				return true;
-			} else {
-				$lock_time = $this->_redis()->get($mkey);
-				if ($time > $lock_time){ //锁已过期
-					$this->_redis()->del($mkey);
-				} else { //锁未过期
-					Context::sleep(0.5); // wait for 0.5 seconds
-				}
-			}
-		}
-		return false;
-	}
-
-	/* 记录当前锁 */
-	private function _rememberLock($mkey, $uid, $key)
+    public function Lock($club_id, $key, $expire = 0)
     {
-        //写入上下文
-        $lockList = Context::get(self::Context_Key) ?? [];
-        $lockList[$mkey] = [
-            'id' => $uid,
-            'key'=> $key,
-        ];
-        Context::set(self::Context_Key, $lockList);
+        $ttl = max(1, (int)ceil($expire > 0 ? $expire : $this->expire));
+        $mkey = $this->_getKey($club_id, $key);
+        $token = 't:' . bin2hex(random_bytes(16));
+        $redis = $this->_redis();
 
-        //延迟解锁，防止异常不能解
-        if (IS_ENABLE_CO) {
-            defer(function() use ($uid, $key) {
+        for ($i = 0; $i < 3; $i++) {
+            if ($i > 0) {
+                Context::sleep(0.2);
+            }
+            if ($redis->set($mkey, $token, ['NX', 'EX' => $ttl])) {
+                $this->_rememberLock($mkey, $token);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function _rememberLock($mkey, $token)
+    {
+        $locks = Context::get(self::Context_Key);
+        // 每个协程只注册一次兜底清理，手动释放后保留空数组作为已注册标志。
+        if (IS_ENABLE_CO && $locks === null) {
+            defer(function () {
                 $this->_rememberUnlock();
             });
         }
+        $locks[$mkey] = $token;
+        Context::set(self::Context_Key, $locks);
     }
 
-    /* 按记录解锁，防止发生异常时不能解 */
-	private function _rememberUnlock()
+    public function unLock($club_id, $key)
     {
-        $lockList = Context::get(self::Context_Key);
-        if ($lockList) {
-            foreach ($lockList as $lockInfo) {
-                $this->unLock($lockInfo['id'], $lockInfo['key']);
+        return $this->_release($this->_getKey($club_id, $key));
+    }
+
+    private function _release($mkey)
+    {
+        $locks = Context::get(self::Context_Key);
+        if (!isset($locks[$mkey])) {
+            return false;
+        }
+
+        $redis = $this->_redis();
+        // 校验与删除非原子，锁在两条命令之间易主时仍可能误删。
+        $result = $redis->get($mkey) === $locks[$mkey] ? $redis->del($mkey) : 0;
+        if ($result === 0 || $result === 1) {
+            unset($locks[$mkey]);
+            Context::set(self::Context_Key, $locks);
+        }
+        return $result === 1;
+    }
+
+    private function _rememberUnlock()
+    {
+        foreach (Context::get(self::Context_Key) ?? [] as $mkey => $token) {
+            try {
+                $this->_release($mkey);
+            } catch (\Throwable $e) {
+                // 清理失败的锁由 Redis 到期释放，继续处理其余锁。
+                \Woocan\Core\Log::error("Redis unlock failed: $mkey, " . $e->getMessage());
             }
         }
     }
 
-	/* 解锁 */
-	public function unLock($uid, $key)
-	{
-		$mkey = $this->_getKey($uid, $key);
-		$rows = $this->_redis()->del($mkey);
+    private function _getKey($club_id, $key)
+    {
+        return self::KEY_PREFIX . $club_id . '-' . $key;
+    }
 
-		if ($rows > 0) {
-            $lockList = Context::get(self::Context_Key) ?? [];
-            unset($lockList[$mkey]);
-            Context::set(self::Context_Key, $lockList);
-        }
-	}
-
-	private function _getKey($uid,$key)
-	{
-		return self::KEY_PREFIX.$uid.'-'.$key;
-	}
-
-	function __destruct()
+    public function __destruct()
     {
         $this->_rememberUnlock();
     }

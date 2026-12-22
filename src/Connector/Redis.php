@@ -14,7 +14,11 @@ class Redis extends Base
 {
     private $instance;
     private $config;
-    private $defaultOptions = [
+    // 连接池在取出连接时会更新 lastActiveTime，这里单独记录实际命令的完成时间。
+    private $lastCommandTime;
+    private $idlePingInterval;
+
+	private $defaultOptions = [
         \Redis::OPT_SERIALIZER  => \Redis::SERIALIZER_NONE,
         \Redis::OPT_SCAN        => \Redis::SCAN_RETRY
     ];
@@ -32,44 +36,83 @@ class Redis extends Base
     function __construct($config)
     {
         $this->config = $config;
+        $this->idlePingInterval = max(1, (int)($config['idle_ping_interval'] ?? 60));
         $this->_connect();
     }
 
     private function _connect()
     {
         $redis = new \Redis();
-
         //不能使用pconnet，否则将不会创建新连接而是复用之前的连接，导致连接池无效
-        $redis->connect($this->config['host'], $this->config['port'], 2);
-
+        if (!$redis->connect($this->config['host'], $this->config['port'], 2)) {
+            throw new \RedisException('Redis connect failed');
+        }
         //连接参数
         $options = $this->config['options'] ?? $this->defaultOptions;
         foreach ($options as $key => $val) {
             $redis->setOption($key, $val);
         }
+        $this->_auth($redis);
+        if (!$redis->select($this->config['db'])) {
+            throw new \RedisException('Redis select failed');
+        }
+        $this->instance = $redis;
+        $this->lastCommandTime = time();
+    }
 
-        //登录
-        if (isset($this->config['user']) && isset($this->config['password'])) {
-            $redis->rawCommand('auth', $this->config['user'], $this->config['password']);
-        } else if (isset($this->config['password'])) {
-            $redis->rawCommand('auth', $this->config['password']);
+    /**
+     * 认证，配置优先级：user + password > password
+     *  user + password: Redis 6 ACL 认证（兼容旧配置）
+     *  password: 仅密码认证（兼容旧配置）
+     */
+    private function _auth(\Redis $redis)
+    {
+        if (isset($this->config['password']) && $this->config['password'] !== '') {
+            $credentials = isset($this->config['user']) && $this->config['user'] !== ''
+                ? [$this->config['user'], $this->config['password']]
+                : $this->config['password'];
+        } else {
+            return;
         }
 
-        $redis->select($this->config['db']);
-        $this->instance = $redis;
+        // phpredis 5.3 以下的 auth() 不支持数组参数，退回原始命令
+        if (is_array($credentials) && version_compare(phpversion('redis'), '5.3.0', '<')) {
+            $ok = $redis->rawCommand('auth', ...array_values($credentials));
+        } else {
+            $ok = $redis->auth($credentials);
+        }
+        if (!$ok) {
+            throw new \RedisException('Redis auth failed');
+        }
+    }
+
+    private function _ping()
+    {
+        try {
+            return in_array($this->instance->ping(), [true, '+PONG', 'PONG'], true);
+        } catch (\RedisException $e) {
+            return false;
+        }
     }
 
     public function __call($action, $arguments)
     {
-        $time = microtime(true);
-        $result = call_user_func_array([$this->instance, $action], $arguments);
-        if (false === $result) {
-            $pong = $this->instance->ping();
-            if ($pong != '+PONG') {
-                $this->_connect($this->config);
-                $result = call_user_func_array([$this->instance, $action], $arguments);
-            }
+        //$time = microtime(true);
+        // SET NX 竞争失败、GET 未命中都会返回 false，只在闲置后主动探活。
+        if ($this->instance === null
+            || (time() - $this->lastCommandTime >= $this->idlePingInterval && !$this->_ping())) {
+            $this->instance = null;
+            $this->_connect();
         }
+
+        try {
+            $result = call_user_func_array([$this->instance, $action], $arguments);
+        } catch (\RedisException $e) {
+            // 命令可能已经执行，不重放；丢弃异常连接，下次重新认证并选库。
+            $this->instance = null;
+            throw $e;
+        }
+        $this->lastCommandTime = time();
 
         //echo $action.'|'. (microtime(true) - $time) *1000 .'|'.json_encode($arguments)."<br><br>";
 
@@ -81,7 +124,9 @@ class Redis extends Base
 
     public function disconnect()
     {
-        return $this->instance->close();
+        $redis = $this->instance;
+        $this->instance = null;
+        return $redis !== null && $redis->close();
     }
 
     function __destruct()

@@ -238,10 +238,17 @@ class Pool
 
     protected function createConn()
     {
+        // 先占名额：建连期间协程会让出，避免并发创建超过 maxSize
         $this->totalSize ++;
 
         $connector = $this->connector;
-        $conn = new $connector($this->config);
+        try {
+            $conn = new $connector($this->config);
+        } catch (\Throwable $e) {
+            // 建连失败归还名额，否则失败累积到 maxSize 后连接池将永久不可用
+            $this->totalSize --;
+            throw $e;
+        }
 
         //设置连接名字
         $this->maxId ++;
