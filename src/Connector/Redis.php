@@ -99,8 +99,10 @@ class Redis extends Base
     {
         //$time = microtime(true);
         // SET NX 竞争失败、GET 未命中都会返回 false，只在闲置后主动探活。
+        // 事务和管道中 ping 会被排队，无法探活，重连还会丢失已排队的命令。
         if ($this->instance === null
-            || (time() - $this->lastCommandTime >= $this->idlePingInterval && !$this->_ping())) {
+            || (time() - $this->lastCommandTime >= $this->idlePingInterval
+                && $this->instance->getMode() === \Redis::ATOMIC && !$this->_ping())) {
             $this->instance = null;
             $this->_connect();
         }

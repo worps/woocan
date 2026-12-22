@@ -27,7 +27,7 @@ abstract class SwooleBase
         $this->ssl = isset($mainConfig['setting']['ssl_cert_file'], $mainConfig['setting']['ssl_key_file']);
 
         //启用协程
-        \Swoole\Runtime::enableCoroutine(IS_ENABLE_CO);
+        \Swoole\Runtime::enableCoroutine(IS_ENABLE_CO ? SWOOLE_HOOK_ALL : 0);
     }
     
     public function run()

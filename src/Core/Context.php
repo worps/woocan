@@ -32,8 +32,11 @@ class Context
     {
         if (IS_ENABLE_CO) {
             defer(function() {
-                self::baseCoDestroy(true);
+                self::destroy();
             });
+        } else {
+            //非协程时所有请求共用cid 0，需清空上个请求的数据
+            self::$context = self::$baseContext = [];
         }
 
         $cid = self::getCid();
@@ -65,19 +68,16 @@ class Context
     }
 
     /**
-     * @param bool $delCidMap
-     * 尝试清理根协程上下文，当有子孙协程未结束时清理失败而交由子孙协程清理根协程
+     * 尝试清理根协程上下文，当协程组内还有协程未结束时不清理，由最后结束的协程清理
      */
-    static function baseCoDestroy($delCidMap=false)
+    static function baseCoDestroy()
     {
         $cid = self::getBaseCid();
-        if ($delCidMap) {
-            unset(self::$baseCidMap[$cid]);
-        }
+        unset(self::$baseCidMap[self::getCid()]);
 
-        //确认没有子协程后才可清除根协程
-        foreach (self::$baseCidMap as $childCid => $baseCid) {
-            if ($baseCid == $cid && $childCid != $cid) return;
+        //确认根协程和子孙协程都已结束
+        foreach (self::$baseCidMap as $baseCid) {
+            if ($baseCid == $cid) return;
         }
         unset(self::$baseContext[$cid]);
     }
@@ -105,9 +105,7 @@ class Context
     /* 销毁当前协程上下文 */
     static function destroy()
     {
-        $cid = self::getCid();
-        unset(self::$context[$cid]);
-        unset(self::$baseCidMap[$cid]);
+        unset(self::$context[self::getCid()]);
 
         //尝试清理根协程
         self::baseCoDestroy();
@@ -118,7 +116,9 @@ class Context
     {
         if (IS_ENABLE_CO) {
             $baseCid = self::getBaseCid();
-            $cid = go(function() use ($func) {
+            return go(function() use ($func, $baseCid) {
+                //go会立即执行子协程，须在其内部登记
+                self::$baseCidMap[self::getCid()] = $baseCid;
                 try{
                     //子进程清理
                     defer(function() {
@@ -130,8 +130,6 @@ class Context
                     Log::exception('exception', $e);
                 }
             });
-            self::$baseCidMap[$cid] = $baseCid;
-            return $cid;
         } else {
             $func();
         }
